@@ -1,0 +1,39 @@
+name: base-experiments
+
+resources:
+  cloud: runpod
+  accelerators: H100-SXM:1
+  memory: 32
+  disk_size: 100
+
+num_nodes: 1
+
+# Files to sync
+workdir: .
+
+setup: |
+  set -e
+
+  # Install uv if not present
+  if ! command -v uv &> /dev/null; then
+    curl -LsSf https://astral.sh/uv/install.sh | sh
+    source $HOME/.cargo/env
+  fi
+
+  uv sync && source .venv/bin/activate
+  
+  # Set up GitHub authentication with PAT
+  git config --global user.email "$GITHUB_EMAIL"
+  git config --global user.name "$GITHUB_NAME"
+  git config --global credential.helper store
+  echo "https://$GITHUB_USERNAME:$GITHUB_TOKEN@github.com" > ~/.git-credentials
+
+  echo "Setup completed successfully"
+
+# Run command
+run: |
+  set -e
+  source .venv/bin/activate
+  
+  # Ready for your training script
+  echo "Environment ready"

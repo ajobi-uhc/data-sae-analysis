@@ -1,0 +1,79 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+venv/
+ENV/
+env/
+.venv
+
+# PyCharm
+.idea/
+
+# VS Code
+.vscode/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+*.ipynb
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# ML/Research specific
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+checkpoints/
+wandb/
+lightning_logs/
+outputs/
+results/
+results_*/
+models/
+data/
+datasets/
+cache/
+
+# Experiments and rollouts
+.rollouts/
+experiments/
+
+# Logs
+*.log
+logs/
+
+# Mac
+.DS_Store
+
+# Lock files (optional - uncomment if you want to ignore)
+# uv.lock
+
+# SkyPilot
+.sky/
+sky_logs/
