@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SAE Latent Diff Analysis: Gemini 2.5 vs 2.0 Flash</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+
+        .header h1 {
+            font-size: 2em;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+
+        .stats {
+            background: #f7f9fc;
+            padding: 20px 30px;
+            display: flex;
+            justify-content: space-around;
+            border-bottom: 1px solid #e1e8ed;
+            flex-wrap: wrap;
+            gap: 15px;
+        }
+
+        .stat-item {
+            text-align: center;
+        }
+
+        .stat-value {
+            font-size: 2em;
+            font-weight: bold;
+            color: #667eea;
+        }
+
+        .stat-label {
+            font-size: 0.9em;
+            color: #657786;
+            margin-top: 5px;
+        }
+
+        .controls {
+            padding: 25px 30px;
+            background: white;
+            border-bottom: 2px solid #e1e8ed;
+        }
+
+        .control-group {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            margin-bottom: 15px;
+            flex-wrap: wrap;
+        }
+
+        .control-group label {
+            font-weight: 600;
+            color: #14171a;
+            min-width: 100px;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            font-size: 1em;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-weight: 600;
+        }
+
+        .btn-primary {
+            background: #667eea;
+            color: white;
+        }
+
+        .btn-primary:hover {
+            background: #5568d3;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-secondary {
+            background: #e1e8ed;
+            color: #14171a;
+        }
+
+        .btn-secondary:hover {
+            background: #ccd6dd;
+        }
+
+        .btn.active {
+            background: #764ba2;
+            color: white;
+        }
+
+        input[type="number"] {
+            padding: 8px 12px;
+            border: 2px solid #e1e8ed;
+            border-radius: 6px;
+            font-size: 1em;
+            width: 120px;
+        }
+
+        input[type="number"]:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .content {
+            display: flex;
+            height: calc(100vh - 400px);
+            min-height: 500px;
+        }
+
+        .latent-list {
+            width: 350px;
+            border-right: 2px solid #e1e8ed;
+            overflow-y: auto;
+            background: #f7f9fc;
+        }
+
+        .latent-item {
+            padding: 15px 20px;
+            border-bottom: 1px solid #e1e8ed;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            background: white;
+            margin: 5px;
+            border-radius: 6px;
+        }
+
+        .latent-item:hover {
+            background: #f0f4ff;
+            transform: translateX(5px);
+        }
+
+        .latent-item.selected {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .latent-id {
+            font-size: 1.2em;
+            font-weight: bold;
+            margin-bottom: 5px;
+        }
+
+        .latent-stats {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.9em;
+            opacity: 0.8;
+        }
+
+        .detail-panel {
+            flex: 1;
+            padding: 30px;
+            overflow-y: auto;
+        }
+
+        .detail-panel h2 {
+            color: #14171a;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #667eea;
+        }
+
+        .example-item {
+            margin-bottom: 30px;
+            padding: 20px;
+            background: #f7f9fc;
+            border-radius: 8px;
+            border-left: 4px solid #667eea;
+        }
+
+        .prompt {
+            font-weight: 600;
+            color: #14171a;
+            margin-bottom: 10px;
+            font-size: 1.05em;
+        }
+
+        .magnitude {
+            display: inline-block;
+            padding: 4px 10px;
+            background: #667eea;
+            color: white;
+            border-radius: 4px;
+            font-size: 0.9em;
+            margin-bottom: 10px;
+        }
+
+        .responses {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-top: 15px;
+        }
+
+        .response {
+            background: white;
+            padding: 15px;
+            border-radius: 6px;
+            border: 1px solid #e1e8ed;
+        }
+
+        .response h4 {
+            color: #657786;
+            margin-bottom: 10px;
+            font-size: 0.9em;
+        }
+
+        .response-text {
+            color: #14171a;
+            font-size: 0.95em;
+            line-height: 1.5;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+
+        .no-selection {
+            text-align: center;
+            color: #657786;
+            padding: 100px 20px;
+        }
+
+        .no-selection h2 {
+            border: none;
+            margin-bottom: 10px;
+        }
+
+        .magnitude-bar {
+            width: 100%;
+            height: 6px;
+            background: #e1e8ed;
+            border-radius: 3px;
+            margin-top: 5px;
+            overflow: hidden;
+        }
+
+        .magnitude-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+            transition: width 0.3s ease;
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #667eea;
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #5568d3;
+        }
+
+        .loading {
+            text-align: center;
+            padding: 50px;
+            font-size: 1.2em;
+            color: #657786;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>SAE Latent Differential Analysis</h1>
+            <p>Gemini 2.5 Flash vs Gemini 2.0 Flash (Positive = 2.5 differences)</p>
+        </div>
+
+        <div class="stats">
+            <div class="stat-item">
+                <div class="stat-value" id="totalPrompts">-</div>
+                <div class="stat-label">Total Prompts</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value" id="uniqueLatents">-</div>
+                <div class="stat-label">Unique Latents</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value" id="maxFrequency">-</div>
+                <div class="stat-label">Max Frequency</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value" id="maxMagnitude">-</div>
+                <div class="stat-label">Max Magnitude</div>
+            </div>
+        </div>
+
+        <div class="controls">
+            <div class="control-group">
+                <label>Sort By:</label>
+                <button class="btn btn-primary active" id="sortFrequency">Frequency (Most Common)</button>
+                <button class="btn btn-secondary" id="sortMagnitude">Magnitude (Largest Positive)</button>
+            </div>
+            <div class="control-group">
+                <label>Top N Latents:</label>
+                <input type="number" id="topN" value="50" min="1" max="1000">
+                <button class="btn btn-primary" id="applyFilter">Apply</button>
+            </div>
+        </div>
+
+        <div class="content">
+            <div class="latent-list" id="latentList">
+                <div class="loading">Loading data...</div>
+            </div>
+            <div class="detail-panel" id="detailPanel">
+                <div class="no-selection">
+                    <h2>Select a latent to view details</h2>
+                    <p>Click on any latent from the list to see examples and responses</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let rawData = null;
+        let latentData = {};
+        let currentSort = 'frequency';
+        let topN = 50;
+        let selectedLatent = null;
+
+        // Load and process data
+        async function loadData() {
+            try {
+                const response = await fetch('differential_analysis_google_gemini-2.0-flash-001_vs_google_gemini-2.5-flash.json');
+                rawData = await response.json();
+                processData();
+                updateStats();
+                renderLatentList();
+            } catch (error) {
+                console.error('Error loading data:', error);
+                document.getElementById('latentList').innerHTML = '<div class="loading">Error loading data. Please check console.</div>';
+            }
+        }
+
+        function processData() {
+            latentData = {};
+
+            rawData.analyses.forEach((analysis, idx) => {
+                if (analysis.diff_latents) {
+                    analysis.diff_latents.forEach(([latentId, magnitude]) => {
+                        if (!latentData[latentId]) {
+                            latentData[latentId] = {
+                                id: latentId,
+                                frequency: 0,
+                                totalMagnitude: 0,
+                                maxMagnitude: -Infinity,
+                                avgMagnitude: 0,
+                                examples: []
+                            };
+                        }
+
+                        latentData[latentId].frequency += 1;
+                        latentData[latentId].totalMagnitude += magnitude;
+                        latentData[latentId].maxMagnitude = Math.max(latentData[latentId].maxMagnitude, magnitude);
+                        latentData[latentId].examples.push({
+                            prompt: analysis.prompt,
+                            magnitude: magnitude,
+                            response1: analysis.response1,
+                            response2: analysis.response2,
+                            model1: analysis.model1_id,
+                            model2: analysis.model2_id
+                        });
+                    });
+                }
+            });
+
+            // Calculate averages
+            Object.values(latentData).forEach(latent => {
+                latent.avgMagnitude = latent.totalMagnitude / latent.frequency;
+                // Sort examples by magnitude
+                latent.examples.sort((a, b) => b.magnitude - a.magnitude);
+            });
+        }
+
+        function updateStats() {
+            document.getElementById('totalPrompts').textContent = rawData.num_prompts.toLocaleString();
+            document.getElementById('uniqueLatents').textContent = Object.keys(latentData).length.toLocaleString();
+
+            const frequencies = Object.values(latentData).map(l => l.frequency);
+            const magnitudes = Object.values(latentData).map(l => l.maxMagnitude);
+
+            document.getElementById('maxFrequency').textContent = Math.max(...frequencies).toLocaleString();
+            document.getElementById('maxMagnitude').textContent = Math.max(...magnitudes).toFixed(4);
+        }
+
+        function getSortedLatents() {
+            const latents = Object.values(latentData);
+
+            if (currentSort === 'frequency') {
+                latents.sort((a, b) => b.frequency - a.frequency);
+            } else {
+                latents.sort((a, b) => b.maxMagnitude - a.maxMagnitude);
+            }
+
+            return latents.slice(0, topN);
+        }
+
+        function renderLatentList() {
+            const sortedLatents = getSortedLatents();
+            const listEl = document.getElementById('latentList');
+
+            const maxValue = currentSort === 'frequency'
+                ? Math.max(...sortedLatents.map(l => l.frequency))
+                : Math.max(...sortedLatents.map(l => l.maxMagnitude));
+
+            listEl.innerHTML = sortedLatents.map(latent => {
+                const value = currentSort === 'frequency' ? latent.frequency : latent.maxMagnitude;
+                const percentage = (value / maxValue) * 100;
+
+                return `
+                    <div class="latent-item" data-latent-id="${latent.id}">
+                        <div class="latent-id">Latent ${latent.id}</div>
+                        <div class="latent-stats">
+                            <span>Freq: ${latent.frequency}</span>
+                            <span>Max: ${latent.maxMagnitude.toFixed(4)}</span>
+                        </div>
+                        <div class="magnitude-bar">
+                            <div class="magnitude-fill" style="width: ${percentage}%"></div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            // Add click handlers
+            document.querySelectorAll('.latent-item').forEach(item => {
+                item.addEventListener('click', function() {
+                    const latentId = parseInt(this.dataset.latentId);
+                    selectLatent(latentId);
+                });
+            });
+        }
+
+        function selectLatent(latentId) {
+            selectedLatent = latentId;
+
+            // Update selected state
+            document.querySelectorAll('.latent-item').forEach(item => {
+                item.classList.remove('selected');
+                if (parseInt(item.dataset.latentId) === latentId) {
+                    item.classList.add('selected');
+                }
+            });
+
+            renderDetail();
+        }
+
+        function renderDetail() {
+            if (!selectedLatent || !latentData[selectedLatent]) {
+                document.getElementById('detailPanel').innerHTML = `
+                    <div class="no-selection">
+                        <h2>Select a latent to view details</h2>
+                        <p>Click on any latent from the list to see examples and responses</p>
+                    </div>
+                `;
+                return;
+            }
+
+            const latent = latentData[selectedLatent];
+            const detailEl = document.getElementById('detailPanel');
+
+            // Show top 10 examples
+            const topExamples = latent.examples.slice(0, 10);
+
+            detailEl.innerHTML = `
+                <h2>Latent ${latent.id} Details</h2>
+                <div style="margin-bottom: 30px; padding: 15px; background: #f0f4ff; border-radius: 8px;">
+                    <p><strong>Frequency:</strong> ${latent.frequency} prompts</p>
+                    <p><strong>Max Magnitude:</strong> ${latent.maxMagnitude.toFixed(4)}</p>
+                    <p><strong>Average Magnitude:</strong> ${latent.avgMagnitude.toFixed(4)}</p>
+                </div>
+
+                <h3 style="margin-bottom: 20px; color: #657786;">Top ${topExamples.length} Examples (by magnitude)</h3>
+
+                ${topExamples.map((example, idx) => `
+                    <div class="example-item">
+                        <div style="display: flex; justify-content: space-between; align-items: start; margin-bottom: 10px;">
+                            <div class="prompt">${idx + 1}. ${escapeHtml(example.prompt)}</div>
+                            <div class="magnitude">${example.magnitude.toFixed(4)}</div>
+                        </div>
+
+                        <div class="responses">
+                            <div class="response">
+                                <h4>Gemini 2.0 Flash</h4>
+                                <div class="response-text">${escapeHtml(truncate(example.response1, 500))}</div>
+                            </div>
+                            <div class="response">
+                                <h4>Gemini 2.5 Flash</h4>
+                                <div class="response-text">${escapeHtml(truncate(example.response2, 500))}</div>
+                            </div>
+                        </div>
+                    </div>
+                `).join('')}
+            `;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function truncate(text, maxLength) {
+            if (text.length <= maxLength) return text;
+            return text.substring(0, maxLength) + '...';
+        }
+
+        // Event listeners
+        document.getElementById('sortFrequency').addEventListener('click', function() {
+            currentSort = 'frequency';
+            document.getElementById('sortFrequency').classList.add('active');
+            document.getElementById('sortFrequency').classList.remove('btn-secondary');
+            document.getElementById('sortFrequency').classList.add('btn-primary');
+
+            document.getElementById('sortMagnitude').classList.remove('active');
+            document.getElementById('sortMagnitude').classList.remove('btn-primary');
+            document.getElementById('sortMagnitude').classList.add('btn-secondary');
+
+            renderLatentList();
+        });
+
+        document.getElementById('sortMagnitude').addEventListener('click', function() {
+            currentSort = 'magnitude';
+            document.getElementById('sortMagnitude').classList.add('active');
+            document.getElementById('sortMagnitude').classList.remove('btn-secondary');
+            document.getElementById('sortMagnitude').classList.add('btn-primary');
+
+            document.getElementById('sortFrequency').classList.remove('active');
+            document.getElementById('sortFrequency').classList.remove('btn-primary');
+            document.getElementById('sortFrequency').classList.add('btn-secondary');
+
+            renderLatentList();
+        });
+
+        document.getElementById('applyFilter').addEventListener('click', function() {
+            const input = document.getElementById('topN');
+            topN = parseInt(input.value) || 50;
+            topN = Math.max(1, Math.min(1000, topN));
+            input.value = topN;
+            renderLatentList();
+        });
+
+        document.getElementById('topN').addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                document.getElementById('applyFilter').click();
+            }
+        });
+
+        // Initialize
+        loadData();
+    </script>
+</body>
+</html>

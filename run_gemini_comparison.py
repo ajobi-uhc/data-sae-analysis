@@ -29,7 +29,7 @@ def main():
     print("="*80)
 
     # Load prompts from LMSYS
-    prompts = load_lmsys_prompts(num_prompts=100)
+    prompts = load_lmsys_prompts(num_prompts=500)
     print(f"\nLoaded {len(prompts)} prompts from LMSYS")
 
     # Create generators for both Gemini models
@@ -59,8 +59,8 @@ def main():
         analyzer=analyzer,
         prompts=prompts,
         output_dir="./results_gemini_comparison",
-        top_k_latents=10,
-        generation_kwargs={"max_tokens": 100, "temperature": 1.0}
+        top_k_latents=20,
+        generation_kwargs={"max_tokens": 400, "temperature": 1.0}
     )
 
     # Compare the two models

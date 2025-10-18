@@ -161,18 +161,19 @@ class OpenRouterGenerator(ResponseGenerator):
             **kwargs: Additional arguments
 
         Returns:
-            List of ResponseData objects
+            List of ResponseData objects in the SAME ORDER as input prompts
         """
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from tqdm import tqdm
         from core import ResponseData
 
-        results = []
+        # Use dict to maintain prompt->result mapping
+        results_dict = {}
 
-        def generate_single(prompt: str) -> ResponseData:
-            """Helper to generate a single response."""
+        def generate_single(idx: int, prompt: str) -> tuple:
+            """Helper to generate a single response, returning index for ordering."""
             response = self.generate(prompt, max_tokens=max_tokens, temperature=temperature, **kwargs)
-            return ResponseData(
+            return idx, ResponseData(
                 prompt=prompt,
                 response=response,
                 model_id=self.get_model_id()
@@ -180,20 +181,35 @@ class OpenRouterGenerator(ResponseGenerator):
 
         # Use ThreadPoolExecutor for concurrent API calls
         with ThreadPoolExecutor(max_workers=self.batch_size) as executor:
-            # Submit all tasks
-            future_to_prompt = {executor.submit(generate_single, prompt): prompt for prompt in prompts}
+            # Submit all tasks with their index
+            future_to_idx = {executor.submit(generate_single, i, prompt): i for i, prompt in enumerate(prompts)}
 
             # Collect results with progress bar
             with tqdm(total=len(prompts), desc=f"Generating ({self.model_id})") as pbar:
-                for future in as_completed(future_to_prompt):
+                for future in as_completed(future_to_idx):
                     try:
-                        result = future.result()
-                        results.append(result)
+                        idx, result = future.result()
+                        results_dict[idx] = result
                         pbar.update(1)
                     except Exception as e:
-                        prompt = future_to_prompt[future]
-                        print(f"\nError generating for prompt: {prompt[:50]}... - {e}")
+                        idx = future_to_idx[future]
+                        print(f"\nError generating for prompt {idx}: {prompts[idx][:50]}... - {e}")
                         pbar.update(1)
+                        # Re-raise the exception to ensure data integrity
+                        raise RuntimeError(
+                            f"Generation failed for prompt {idx}. Stopping to prevent misalignment between prompts and responses. "
+                            f"Error: {e}"
+                        )
+
+        # Verify all prompts were processed
+        if len(results_dict) != len(prompts):
+            missing = [i for i in range(len(prompts)) if i not in results_dict]
+            raise RuntimeError(
+                f"Missing responses for {len(missing)} prompts at indices: {missing[:10]}..."
+            )
+
+        # Return results in original order
+        results = [results_dict[i] for i in range(len(prompts))]
 
         return results
 

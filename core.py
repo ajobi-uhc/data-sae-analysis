@@ -263,6 +263,50 @@ class SAEAnalyzer:
         latents = self.get_latents(activations, top_k=top_k)
         return latents
 
+    def analyze_diff(self, text1: str, text2: str, top_k: int = 10, reverse: bool = False) -> List[Tuple[int, float]]:
+        """
+        Analyze the difference between two texts by diffing their activations.
+
+        Pipeline: text1 -> activations1, text2 -> activations2, diff = act2 - act1 -> SAE latents
+
+        Args:
+            text1: First text (e.g., response from model A)
+            text2: Second text (e.g., response from model B)
+            top_k: Number of top latents to return
+            reverse: If False (default), compute act1 - act2 (what model1 does MORE)
+                     If True, compute act2 - act1 (what model2 does MORE)
+
+        Returns:
+            List of (latent_index, activation_value) tuples representing the diff
+            Note: Due to ReLU in SAE, all values will be >= 0
+        """
+        # Extract activations for both texts
+        activations1 = self.extract_activations(text1)  # [seq_len1, hidden_dim]
+        activations2 = self.extract_activations(text2)  # [seq_len2, hidden_dim]
+
+        # Average across sequence dimension first to get single vectors
+        avg_act1 = activations1.mean(dim=0)  # [hidden_dim]
+        avg_act2 = activations2.mean(dim=0)  # [hidden_dim]
+
+        # Compute difference (direction controlled by reverse parameter)
+        if reverse:
+            diff_activations = avg_act2 - avg_act1  # What model2 does MORE
+        else:
+            diff_activations = avg_act1 - avg_act2  # What model1 does MORE
+
+        # Pass diff through SAE
+        with torch.no_grad():
+            diff_latents = self.sae.encode(diff_activations.unsqueeze(0))  # [1, d_hidden]
+            diff_latents = diff_latents.squeeze(0)  # [d_hidden]
+
+            # Get top-k latents
+            # Note: Due to ReLU, all values are >= 0, so we just take top-k by value
+            top_values, top_indices = torch.topk(diff_latents, top_k)
+
+            results = [(idx.item(), val.item()) for idx, val in zip(top_indices, top_values)]
+
+        return results
+
     def analyze_response(self, response_data: ResponseData, top_k: int = 10) -> Dict:
         """
         Analyze a ResponseData object.
@@ -282,66 +326,6 @@ class SAEAnalyzer:
             "response": response_data.response,
             "top_latents": latents
         }
-
-    def analyze_batch(self, texts: List[str], top_k: int = 10, batch_size: int = 8) -> List[List[Tuple[int, float]]]:
-        """
-        Analyze multiple texts in batches for faster processing.
-
-        Args:
-            texts: List of texts to analyze
-            top_k: Number of top latents per text
-            batch_size: Number of texts to process at once
-
-        Returns:
-            List of latent lists, one per text
-        """
-        all_latents = []
-
-        for i in range(0, len(texts), batch_size):
-            batch_texts = texts[i:i + batch_size]
-
-            # Tokenize batch
-            batch_tokens = []
-            for text in batch_texts:
-                tokens = self.reader_model.tokenizer.apply_chat_template(
-                    [{"role": "user", "content": text}],
-                    return_tensors="pt"
-                ).to(self.reader_model.device)
-                batch_tokens.append(tokens)
-
-            # Stack into batch (pad if needed)
-            max_len = max(t.shape[1] for t in batch_tokens)
-            padded_batch = []
-            for tokens in batch_tokens:
-                if tokens.shape[1] < max_len:
-                    padding = torch.zeros(1, max_len - tokens.shape[1], dtype=tokens.dtype, device=tokens.device)
-                    tokens = torch.cat([tokens, padding], dim=1)
-                padded_batch.append(tokens)
-
-            batch_tensor = torch.cat(padded_batch, dim=0)
-
-            # Extract activations for batch
-            hook_point = f"model.layers.{self.layer_idx}"
-            _, _, cache = self.reader_model.forward(
-                batch_tensor,
-                cache_activations_at=[hook_point]
-            )
-
-            activations_batch = cache[hook_point]  # [batch_size, seq_len, hidden_dim]
-
-            # Get latents for each item in batch
-            for j in range(len(batch_texts)):
-                activations = activations_batch[j]  # [seq_len, hidden_dim]
-
-                with torch.no_grad():
-                    latents = self.sae.encode(activations)
-                    avg_latents = latents.mean(dim=0)
-                    top_values, top_indices = torch.topk(avg_latents, top_k)
-                    results = [(idx.item(), val.item()) for idx, val in zip(top_indices, top_values)]
-
-                all_latents.append(results)
-
-        return all_latents
 
 
 def load_sae(

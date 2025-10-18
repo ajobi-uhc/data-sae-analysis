@@ -11,38 +11,68 @@ Simple flow:
 from typing import List, Dict
 from pathlib import Path
 import json
+import torch
 from tqdm import tqdm
 from datasets import load_dataset
 
 from core import ResponseGenerator, SAEAnalyzer, ResponseData
 
 
-def load_lmsys_prompts(num_prompts: int = 100) -> List[str]:
+def load_lmsys_prompts(num_prompts: int = 100, random_sample: bool = False, seed: int = 42) -> List[str]:
     """
     Load prompts from LMSYS Chat dataset.
 
     Args:
         num_prompts: Number of prompts to load
+        random_sample: If True, randomly sample from dataset. If False, take first N sequentially.
+        seed: Random seed for reproducibility (only used if random_sample=True)
 
     Returns:
         List of prompts
     """
     print(f"Loading {num_prompts} prompts from LMSYS...")
 
-    dataset = load_dataset("lmsys/lmsys-chat-1m", split="train", streaming=True)
+    if random_sample:
+        print(f"Using random sampling (seed={seed})...")
+        import random
+        random.seed(seed)
 
-    prompts = []
-    for i, example in enumerate(dataset):
-        if i >= num_prompts:
-            break
+        # For streaming datasets, we need to sample by loading more and picking randomly
+        # Load 10x the target to have a good pool
+        dataset = load_dataset("lmsys/lmsys-chat-1m", split="train", streaming=True)
 
-        conversation = example.get("conversation", [])
-        if conversation and len(conversation) > 0:
-            first_message = conversation[0]
-            if first_message.get("role") == "user":
-                content = first_message.get("content", "")
-                if content and len(content) > 10:  # Filter out very short prompts
-                    prompts.append(content)
+        candidates = []
+        target_candidates = num_prompts * 10  # Load 10x for diversity
+
+        for i, example in enumerate(dataset):
+            if len(candidates) >= target_candidates:
+                break
+
+            conversation = example.get("conversation", [])
+            if conversation and len(conversation) > 0:
+                first_message = conversation[0]
+                if first_message.get("role") == "user":
+                    content = first_message.get("content", "")
+                    candidates.append(content)
+
+        print(f"Loaded {len(candidates)} candidate prompts, randomly selecting {num_prompts}...")
+        prompts = random.sample(candidates, min(num_prompts, len(candidates)))
+    else:
+        print("Using sequential sampling (first N prompts)...")
+        dataset = load_dataset("lmsys/lmsys-chat-1m", split="train", streaming=True)
+
+        prompts = []
+        for i, example in enumerate(dataset):
+            if len(prompts) >= num_prompts:
+                break
+
+            conversation = example.get("conversation", [])
+            if conversation and len(conversation) > 0:
+                first_message = conversation[0]
+                if first_message.get("role") == "user":
+                    content = first_message.get("content", "")
+                    if content and len(content) > 10:  # Filter out very short prompts
+                        prompts.append(content)
 
     return prompts[:num_prompts]
 
@@ -53,10 +83,15 @@ def run_analysis(
     prompts: List[str],
     output_dir: str,
     top_k_latents: int = 10,
-    generation_kwargs: Dict = None
+    generation_kwargs: Dict = None,
+    batch_size: int = 8
 ) -> Dict:
     """
     Main pipeline: run multiple generators on prompts and analyze with SAE.
+
+    Clear stages:
+    1. Generate all responses (batch)
+    2. Analyze responses through reader model + SAE (batch, clearing activations as we go)
 
     Args:
         generators: List of ResponseGenerator instances (e.g., different checkpoints or models)
@@ -65,6 +100,7 @@ def run_analysis(
         output_dir: Where to save results
         top_k_latents: Number of top latents to track
         generation_kwargs: Optional kwargs to pass to generate()
+        batch_size: Batch size for SAE analysis
 
     Returns:
         Dictionary with all results
@@ -87,64 +123,154 @@ def run_analysis(
         print(f"Processing: {model_id}")
         print(f"{'='*80}\n")
 
+        # Stage 1: Batch generate all responses
+        print(f"Stage 1: Generating responses for {model_id}")
+        response_data_list = generator.generate_batch(prompts, **generation_kwargs)
+
+        # Stage 2: Batch analyze responses (activations + SAE together, clearing memory as we go)
+        print(f"Stage 2: Analyzing responses with SAE (batch_size={batch_size})...")
+        analyses = []
+        for i in tqdm(range(0, len(response_data_list), batch_size), desc="SAE Analysis"):
+            batch = response_data_list[i:i + batch_size]
+
+            for response_data in batch:
+                # Process each text: extract activations -> get latents -> clear activations
+                latents = analyzer.analyze_text(response_data.full_text, top_k=top_k_latents)
+
+                analysis = {
+                    "model_id": response_data.model_id,
+                    "prompt": response_data.prompt,
+                    "response": response_data.response,
+                    "top_latents": latents
+                }
+                analyses.append(analysis)
+
+            # Clear GPU cache after each batch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
         generator_results = {
             "model_id": model_id,
-            "analyses": []
+            "analyses": analyses
         }
-
-        # Use batch generation if available
-        if hasattr(generator, 'generate_batch'):
-            print(f"Using batch generation for {model_id}")
-            response_data_list = generator.generate_batch(prompts, **generation_kwargs)
-
-            # Batch SAE analysis if available
-            if hasattr(analyzer, 'analyze_batch'):
-                print(f"Using batch SAE analysis...")
-                texts = [rd.full_text for rd in response_data_list]
-                latents_list = analyzer.analyze_batch(texts, top_k=top_k_latents, batch_size=8)
-
-                for response_data, latents in zip(response_data_list, latents_list):
-                    analysis = {
-                        "model_id": response_data.model_id,
-                        "prompt": response_data.prompt,
-                        "response": response_data.response,
-                        "top_latents": latents
-                    }
-                    generator_results["analyses"].append(analysis)
-            else:
-                # Fall back to sequential SAE analysis
-                print(f"Analyzing responses with SAE...")
-                for response_data in tqdm(response_data_list, desc=f"SAE Analysis"):
-                    analysis = analyzer.analyze_response(response_data, top_k=top_k_latents)
-                    generator_results["analyses"].append(analysis)
-        else:
-            # Fall back to sequential generation
-            for prompt in tqdm(prompts, desc=f"Analyzing {model_id}"):
-                response = generator.generate(prompt, **generation_kwargs)
-
-                response_data = ResponseData(
-                    prompt=prompt,
-                    response=response,
-                    model_id=model_id
-                )
-
-                analysis = analyzer.analyze_response(response_data, top_k=top_k_latents)
-                generator_results["analyses"].append(analysis)
 
         results["generators"][model_id] = generator_results
 
+        # Save results for this model
         model_file = output_path / f"{model_id.replace('/', '_')}_results.json"
         with open(model_file, "w") as f:
             json.dump(generator_results, f, indent=2)
         print(f"Saved results to {model_file}")
 
-        if hasattr(generator, 'cleanup'):
-            generator.cleanup()
-
+    # Save full results
     full_results_file = output_path / "full_analysis.json"
     with open(full_results_file, "w") as f:
         json.dump(results, f, indent=2)
     print(f"\nFull analysis saved to {full_results_file}")
+
+    return results
+
+
+def run_differential_analysis(
+    generator1: ResponseGenerator,
+    generator2: ResponseGenerator,
+    analyzer: SAEAnalyzer,
+    prompts: List[str],
+    output_dir: str,
+    top_k_latents: int = 10,
+    generation_kwargs: Dict = None,
+    batch_size: int = 8
+) -> Dict:
+    """
+    Compare two generators by diffing their activation vectors.
+
+    For each prompt:
+    1. Generate response from both models
+    2. Extract activations for both responses
+    3. Compute diff = activations1 - activations2
+    4. Pass diff through SAE to get latent differences
+
+    Args:
+        generator1: First model generator
+        generator2: Second model generator
+        analyzer: SAEAnalyzer with reader model + SAE
+        prompts: List of prompts to test
+        output_dir: Where to save results
+        top_k_latents: Number of top diff latents to track
+        generation_kwargs: Optional kwargs to pass to generate()
+        batch_size: Batch size for analysis
+
+    Returns:
+        Dictionary with differential analysis results
+    """
+    output_path = Path(output_dir)
+    output_path.mkdir(exist_ok=True, parents=True)
+
+    if generation_kwargs is None:
+        generation_kwargs = {}
+
+    model1_id = generator1.get_model_id()
+    model2_id = generator2.get_model_id()
+
+    print(f"\n{'='*80}")
+    print(f"Differential Analysis: {model1_id} vs {model2_id}")
+    print(f"{'='*80}\n")
+
+    # Stage 1: Generate responses from both models
+    print(f"Stage 1: Generating responses from {model1_id}")
+    responses1 = generator1.generate_batch(prompts, **generation_kwargs)
+
+    print(f"Stage 1: Generating responses from {model2_id}")
+    responses2 = generator2.generate_batch(prompts, **generation_kwargs)
+
+    # Stage 2: Compute activation diffs and analyze with SAE
+    print(f"Stage 2: Computing activation diffs and analyzing with SAE (batch_size={batch_size})...")
+    analyses = []
+
+    for i in tqdm(range(0, len(prompts), batch_size), desc="Diff Analysis"):
+        batch_end = min(i + batch_size, len(prompts))
+
+        for j in range(i, batch_end):
+            resp1 = responses1[j]
+            resp2 = responses2[j]
+
+            print(f"Prompt: {prompts[j]}")
+            print(f"Response1: {resp1.response}")
+            print(f"Response2: {resp2.response}")
+
+            # Compute diff latents: activations(text1) - activations(text2) -> SAE
+            diff_latents = analyzer.analyze_diff(
+                resp1.full_text,
+                resp2.full_text,
+                top_k=top_k_latents
+            )
+
+            analysis = {
+                "prompt": prompts[j],
+                "model1_id": model1_id,
+                "model2_id": model2_id,
+                "response1": resp1.response,
+                "response2": resp2.response,
+                "diff_latents": diff_latents,  # Positive = more in model1, negative = more in model2
+            }
+            analyses.append(analysis)
+
+        # Clear GPU cache after each batch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    results = {
+        "model1_id": model1_id,
+        "model2_id": model2_id,
+        "num_prompts": len(prompts),
+        "analyses": analyses
+    }
+
+    # Save results
+    results_file = output_path / f"differential_analysis_{model1_id.replace('/', '_')}_vs_{model2_id.replace('/', '_')}.json"
+    with open(results_file, "w") as f:
+        json.dump(results, f, indent=2)
+    print(f"\nDifferential analysis saved to {results_file}")
 
     return results
 
